@@ -1,0 +1,25 @@
+// No imports: shared by the main process and the sandboxed preload bundle.
+// One channel per method; the preload maps methods to these names and nothing else.
+export const CHANNELS = Object.freeze({
+  openWorkspace: 'desktop:open-workspace',
+  openMarkdownFile: 'desktop:open-markdown-file',
+  readTree: 'desktop:read-tree',
+  readFile: 'desktop:read-file',
+  statFile: 'desktop:stat-file',
+  saveFile: 'desktop:save-file',
+  createFile: 'desktop:create-file',
+  createDirectory: 'desktop:create-directory',
+  renameEntry: 'desktop:rename-entry',
+  trashEntry: 'desktop:trash-entry',
+  saveDraft: 'desktop:save-draft',
+  readDraft: 'desktop:read-draft',
+  discardDraft: 'desktop:discard-draft',
+  listDrafts: 'desktop:list-drafts',
+  getRecentFiles: 'desktop:get-recent-files',
+  setRecentFiles: 'desktop:set-recent-files',
+  getSettings: 'desktop:get-settings',
+  setSettings: 'desktop:set-settings',
+  setDirty: 'desktop:set-dirty',
+  confirmClose: 'desktop:confirm-close',
+  closeRequest: 'desktop:close-request',
+});
