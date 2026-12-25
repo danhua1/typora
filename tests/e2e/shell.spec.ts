@@ -40,11 +40,14 @@ test('真实窗口：中文布局、固定运行时与最小 bridge', async () =
   await expect(page).toHaveTitle('墨页 · Markdown');
   await expect(page.getByRole('complementary', { name: '文件侧边栏' })).toBeVisible();
   await expect(page.getByRole('banner', { name: '文档工具栏' })).toBeVisible();
-  await expect(page.getByRole('main', { name: '编辑区预览' })).toBeVisible();
+  await expect(page.getByRole('main', { name: '编辑区' })).toBeVisible();
   await expect(page.getByRole('contentinfo', { name: '状态栏' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '打开文件夹 · 尚未实现' })).toBeDisabled();
-  await expect(page.getByText('布局预览 · 不可编辑')).toBeVisible();
-  await expect(page.locator('[contenteditable="true"], textarea, input')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '打开文件夹' })).toBeEnabled();
+  await expect(page.getByText('尚未打开文件夹')).toBeVisible();
+  await expect(page.getByTestId('save-state')).toContainText('尚无文档');
+  // No document is editable before a folder is authorized and a file is opened.
+  await expect(page.locator('[contenteditable="true"], textarea')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '保存' })).toBeDisabled();
 
   const state = await desktop.evaluate(({ BrowserWindow, app }) => {
     const window = BrowserWindow.getAllWindows()[0]!;
@@ -75,7 +78,12 @@ test('真实窗口：中文布局、固定运行时与最小 bridge', async () =
     info: await window.desktop.getAppInfo(),
   }));
   expect(bridge.node).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
-  expect(bridge.methods).toEqual(['getAppInfo']);
+  // Exactly the typed contract, in declaration order: no generic invoke or raw IPC.
+  expect(bridge.methods).toEqual([
+    'getAppInfo', 'openWorkspace', 'openMarkdownFile', 'readTree', 'readFile', 'statFile', 'saveFile', 'createFile',
+    'createDirectory', 'renameEntry', 'trashEntry', 'saveDraft', 'readDraft', 'discardDraft',
+    'listDrafts', 'getRecentFiles', 'setRecentFiles', 'getSettings', 'setSettings', 'setDirty', 'confirmClose', 'onCloseRequest',
+  ]);
   expect(bridge.frozen).toBe(true);
   expect(bridge.info).toMatchObject({ name: '墨页', version: '0.1.0', electron: '43.8.3' });
 });
