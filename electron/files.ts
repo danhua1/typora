@@ -3,7 +3,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm } from 'nod
 import type { Stats } from 'node:fs';
 import path from 'node:path';
 import type {
-  DocumentVersion, FileErrorCode, LineEnding, OpenedDocument, RelativePath, SaveRequest,
+  DocumentVersion, FileErrorCode, LineEnding, LocalImage, OpenedDocument, RelativePath, SaveRequest,
   TreeNode, WorkspaceTree,
 } from '../src/shared/desktop-api';
 import { FILE_LIMITS } from '../src/shared/limits';
@@ -25,6 +25,20 @@ const WINDOWS_INVALID = /[<>:"/\\|?*\u0000-\u001f]/u;
 const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\..*)?$/iu;
 
 export const isMarkdownName = (name: string): boolean => MARKDOWN.test(name);
+
+// SVG is deliberately absent: it is a document format that can carry script and remote references.
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp)$/iu;
+export const isImageName = (name: string): boolean => IMAGE_EXTENSION.test(name);
+
+/** The image type from the file's own signature, never from its name; null when it is not a supported image. */
+export function sniffImage(bytes: Uint8Array): string | null {
+  const starts = (...values: number[]) => values.every((value, index) => bytes[index] === value);
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (starts(0x47, 0x49, 0x46, 0x38) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return 'image/gif';
+  if (starts(0x52, 0x49, 0x46, 0x46) && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return 'image/webp';
+  return null;
+}
 
 /** Strict validation for names the user creates or renames to. */
 export function validateNewName(name: unknown): string {
@@ -224,6 +238,19 @@ export class Workspace {
     const bytes = await readFile(absolute);
     if (bytes.byteLength > FILE_LIMITS.documentBytes) throw new FileError('too-large', '文件超过 5 MB，暂不支持打开');
     return { path: rel, ...decodeDocument(bytes), version: versionOf(bytes, stats!) };
+  }
+
+  async readImage(rel: RelativePath): Promise<LocalImage> {
+    const parts = splitRelativePath(rel);
+    if (!isImageName(parts.at(-1)!)) throw new FileError('not-image', '只显示 png、jpg、gif、webp 图片');
+    const { absolute, stats } = await this.resolve(parts);
+    if (!stats!.isFile()) throw new FileError('invalid-path', '目标不是文件');
+    if (stats!.size > FILE_LIMITS.imageBytes) throw new FileError('too-large', '图片超过 10 MB，未显示');
+    const bytes = await readFile(absolute);
+    if (bytes.byteLength > FILE_LIMITS.imageBytes) throw new FileError('too-large', '图片超过 10 MB，未显示');
+    const mime = sniffImage(bytes);
+    if (!mime) throw new FileError('not-image', '文件内容不是受支持的图片');
+    return { mime, data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   }
 
   async stat(rel: RelativePath): Promise<DocumentVersion | null> {

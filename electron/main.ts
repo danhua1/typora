@@ -183,6 +183,11 @@ function registerDesktopHandlers(store: AppStore): void {
     const rel = stringArgument(args[0]);
     return toResult(() => currentWorkspace().stat(rel));
   });
+  handle(CHANNELS.readImage, (args) => {
+    assertArity(args, 1);
+    const rel = stringArgument(args[0]);
+    return toResult(() => currentWorkspace().readImage(rel));
+  });
   handle(CHANNELS.saveFile, (args) => {
     assertArity(args, 1);
     const request = parseSaveRequest(args[0]);

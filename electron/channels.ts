@@ -6,6 +6,7 @@ export const CHANNELS = Object.freeze({
   readTree: 'desktop:read-tree',
   readFile: 'desktop:read-file',
   statFile: 'desktop:stat-file',
+  readImage: 'desktop:read-image',
   saveFile: 'desktop:save-file',
   createFile: 'desktop:create-file',
   createDirectory: 'desktop:create-directory',

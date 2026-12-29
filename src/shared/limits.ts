@@ -6,6 +6,8 @@ export const FILE_LIMITS = Object.freeze({
   treeEntries: 5000,
   /** Folder tree does not descend deeper than this. */
   treeDepth: 16,
+  /** Largest local image shown in the preview, in bytes. */
+  imageBytes: 10 * 1024 * 1024,
   /** Longest single file or folder name, in UTF-8 bytes. */
   nameBytes: 255,
   /** Longest relative path accepted across the bridge, in characters. */

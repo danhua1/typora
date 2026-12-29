@@ -1,6 +1,6 @@
 // Writing tools around the plain textarea: formatting shortcuts, find/replace and
 // the outline. Every change goes through the browser's own editing command, so it
-// lands in the textarea's native undo history (Ctrl/Cmd+Z undoes it like typing).
+// raises a normal input event and is recorded by the app's document history.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { MAX_MATCHES, activeHeading, findAll, headingEdit, linkEdit, replaceAllEdit, toggleWrap } from './editing';
@@ -21,12 +21,6 @@ export function applyEdit(area: HTMLTextAreaElement, edit: Edit): void {
   area.setSelectionRange(edit.selStart, edit.selEnd);
 }
 
-export const runHistory = (area: HTMLTextAreaElement | null, command: 'undo' | 'redo'): void => {
-  if (!area) return;
-  area.focus();
-  document.execCommand(command);
-};
-
 /** Moves the caret to `offset` and scrolls its line to the top of the editor. */
 export function revealOffset(area: HTMLTextAreaElement, offset: number, length = 0, focus = true): void {
   if (focus) area.focus();
@@ -41,6 +35,18 @@ export function revealOffset(area: HTMLTextAreaElement, offset: number, length =
 }
 
 const isMod = (event: ReactKeyboardEvent): boolean => (event.ctrlKey || event.metaKey) && !event.altKey;
+
+/**
+ * The undo/redo command a key press asks for, if any. Ctrl/Cmd+Z undoes; Ctrl+Y and
+ * Ctrl/Cmd+Shift+Z redo. Never during IME composition.
+ */
+export function historyKey(event: ReactKeyboardEvent): 'undo' | 'redo' | null {
+  if (event.nativeEvent.isComposing || event.key === 'Process' || !isMod(event)) return null;
+  const key = event.key.toLowerCase();
+  if (key === 'z' || event.code === 'KeyZ') return event.shiftKey ? 'redo' : 'undo';
+  if ((key === 'y' || event.code === 'KeyY') && !event.shiftKey) return 'redo';
+  return null;
+}
 
 /**
  * Markdown formatting shortcuts for the editor. Returns true when the key was handled.
@@ -72,9 +78,13 @@ interface FindProps {
   focusToken: number;
   onToggleReplace: (replace: boolean) => void;
   onClose: () => void;
+  /** Shows a match somewhere other than the source textarea (the live view). */
+  onReveal?: ((from: number, to: number) => void) | undefined;
+  /** Applies a replacement without the source textarea (the live view, where it is hidden). */
+  onApply?: ((edit: Edit) => void) | undefined;
 }
 
-export function FindBar({ areaRef, text, replace, focusToken, onToggleReplace, onClose }: FindProps) {
+export function FindBar({ areaRef, text, replace, focusToken, onToggleReplace, onClose, onReveal, onApply }: FindProps) {
   const [query, setQuery] = useState(() => {
     const area = areaRef.current;
     const selected = area ? area.value.slice(area.selectionStart, area.selectionEnd) : '';
@@ -90,9 +100,15 @@ export function FindBar({ areaRef, text, replace, focusToken, onToggleReplace, o
   useEffect(() => { inputRef.current?.focus(); inputRef.current?.select(); }, [focusToken]);
 
   const show = (at: number) => {
+    if (at < 0 || !matches.length) return;
+    if (onReveal) { onReveal(matches[at]!, matches[at]! + query.length); return; }
     const area = areaRef.current;
-    if (!area || at < 0 || !matches.length) return;
-    revealOffset(area, matches[at]!, query.length, false);
+    if (area) revealOffset(area, matches[at]!, query.length, false);
+  };
+  const apply = (edit: Edit) => {
+    if (onApply) { onApply(edit); return; }
+    const area = areaRef.current;
+    if (area) applyEdit(area, edit);
   };
   const step = (delta: number) => {
     if (!matches.length) return;
@@ -101,18 +117,15 @@ export function FindBar({ areaRef, text, replace, focusToken, onToggleReplace, o
     show(next);
   };
   const replaceOne = () => {
-    const area = areaRef.current;
-    if (!area || current < 0) return;
+    if (current < 0) return;
     const from = matches[current]!;
-    applyEdit(area, { from, to: from + query.length, insert: replacement, selStart: from + replacement.length, selEnd: from + replacement.length });
+    apply({ from, to: from + query.length, insert: replacement, selStart: from + replacement.length, selEnd: from + replacement.length });
     // The next match now sits at the same index (or wraps to the first).
     inputRef.current?.focus();
   };
   const replaceAll = () => {
-    const area = areaRef.current;
-    if (!area) return;
-    const edit = replaceAllEdit(area.value, query, replacement, caseSensitive);
-    if (edit) applyEdit(area, edit);
+    const edit = replaceAllEdit(text, query, replacement, caseSensitive);
+    if (edit) apply(edit);
     setIndex(0);
   };
   const onKeyDown = (event: ReactKeyboardEvent) => {

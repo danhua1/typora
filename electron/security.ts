@@ -3,11 +3,13 @@ export const APP_INFO_CHANNEL = 'desktop:app-info';
 
 // HTTP headers, not a permissive development-only policy. No inline/eval scripts,
 // remote connections, frames, forms, workers, objects, or remote image/font loads.
+// `blob:` images are the renderer's own copies of local images the main process
+// read from inside the authorized folder; nothing remote can become a blob URL.
 export const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self'",
+  "img-src 'self' blob:",
   "font-src 'self'",
   "connect-src 'none'",
   "frame-src 'none'",

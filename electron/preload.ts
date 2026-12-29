@@ -25,6 +25,7 @@ const api: DesktopAPI = Object.freeze({
   readTree: call(CHANNELS.readTree, 0),
   readFile: call(CHANNELS.readFile, 1),
   statFile: call(CHANNELS.statFile, 1),
+  readImage: call(CHANNELS.readImage, 1),
   saveFile: call(CHANNELS.saveFile, 1),
   createFile: call(CHANNELS.createFile, 2),
   createDirectory: call(CHANNELS.createDirectory, 2),

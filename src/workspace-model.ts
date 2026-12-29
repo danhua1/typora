@@ -75,3 +75,26 @@ export function matchesQuery(target: string, query: string): boolean {
   const needle = fold(query.trim());
   return needle === '' || fold(baseName(target)).includes(needle);
 }
+
+/**
+ * Resolves a Markdown link/image target written in `documentPath` to a path relative to
+ * the authorized folder. Returns null for anything that is not a plain relative path or
+ * that would leave the folder: absolute paths, drive letters, backslashes, `..` past the
+ * root, empty targets. The main process re-checks every path (and refuses symlinks).
+ */
+export function resolveDocumentPath(documentPath: string, target: string): string | null {
+  let raw = target.trim();
+  const cut = raw.search(/[?#]/u);
+  if (cut >= 0) raw = raw.slice(0, cut);
+  try { raw = decodeURIComponent(raw); } catch { return null; }
+  if (!raw || raw.startsWith('/') || raw.includes('\\') || raw.includes('\0') || /^[a-z]:/iu.test(raw)) return null;
+  const parts = parentOf(documentPath).split('/').filter(Boolean);
+  for (const part of raw.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.length ? parts.join('/').normalize('NFC') : null;
+}

@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { StrictMode, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type {
@@ -12,8 +12,12 @@ import { slugify } from './markdown';
 import { MarkdownPreview } from './preview';
 import type { LinkRequest } from './preview';
 import { outlineOf } from './editing';
-import type { OutlineItem } from './editing';
-import { FindBar, OutlinePanel, handleFormatKey, revealOffset, runHistory } from './writing';
+import type { Edit, OutlineItem } from './editing';
+import { FindBar, OutlinePanel, handleFormatKey, historyKey, revealOffset } from './writing';
+import { LiveEditor } from './live';
+import type { LiveHandle } from './live';
+import { classify, createHistory, interrupt, record, redo, undo } from './history';
+import type { ChangeKind } from './history';
 import './styles.css';
 
 class DesktopError extends Error {
@@ -55,9 +59,19 @@ type Notice = { tone: 'info' | 'warn' | 'error'; text: string } | null;
 type SaveOutcome = { kind: 'saved' } | { kind: 'conflict'; message: string } | { kind: 'failed' };
 
 const CANCEL: Choice = { id: 'cancel', label: '取消' };
-type ViewMode = 'edit' | 'split' | 'preview';
-const VIEW_MODES: ReadonlyArray<[ViewMode, string]> = [['edit', '编辑'], ['split', '分栏'], ['preview', '预览']];
-const nextView = (view: ViewMode): ViewMode => (view === 'edit' ? 'split' : view === 'split' ? 'preview' : 'edit');
+type ViewMode = 'live' | 'edit' | 'split' | 'preview';
+const VIEW_MODES: ReadonlyArray<[ViewMode, string, string]> = [
+  ['live', '即时', '即时排版：光标所在段落显示源码，其余段落显示排版'],
+  ['edit', '编辑', '源码编辑'],
+  ['split', '分栏', '源码与预览分栏'],
+  ['preview', '预览', '只看预览'],
+];
+const nextView = (view: ViewMode): ViewMode => {
+  const index = VIEW_MODES.findIndex(([mode]) => mode === view);
+  return VIEW_MODES[(index + 1) % VIEW_MODES.length]![0];
+};
+// Stable across renders so preview images are not re-read on every keystroke.
+const readLocalImage = (target: string) => window.desktop.readImage(target);
 const shorten = (value: string): string => (value.length > 120 ? `${value.slice(0, 117)}…` : value);
 
 const THEME_OPTIONS: ReadonlyArray<[Theme, string]> = [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
@@ -83,10 +97,15 @@ function App() {
   const [find, setFind] = useState<{ replace: boolean; token: number } | null>(null);
   const [caret, setCaret] = useState(0);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const liveRef = useRef<LiveHandle>(null);
+  /** Undo/redo of the whole document, shared by every view (see history.ts). */
+  const historyRef = useRef(createHistory(''));
+  /** Selection the source textarea takes after the next render (undo/redo, live-view replace). */
+  const pendingSelection = useRef<[number, number] | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [prompt, setPrompt] = useState<ActivePrompt | null>(null);
-  const [view, setView] = useState<ViewMode>('split');
+  const [view, setView] = useState<ViewMode>('live');
   /** Files the user opened, created or saved here; the sidebar lists only these by default. */
   const [recent, setRecentState] = useState<readonly string[]>([]);
   const [showAll, setShowAll] = useState(false);
@@ -129,8 +148,43 @@ function App() {
 
   const setDoc = (next: OpenDoc | null) => { docRef.current = next; setDocState(next); };
   const setText = (next: string) => { textRef.current = next; setTextState(next); };
+  /** A user edit: becomes (part of) an undo step. */
+  const editText = (next: string, kind: ChangeKind) => {
+    record(historyRef.current, next, kind, Date.now());
+    setText(next);
+  };
   const isDirty = () => docRef.current !== null && textRef.current !== docRef.current.savedText;
   const dirty = doc !== null && text !== doc.savedText;
+
+  /** Undo/redo for every view: restores the document text and puts the caret at the restored change. */
+  const runHistory = (command: 'undo' | 'redo') => {
+    const restored = command === 'undo' ? undo(historyRef.current) : redo(historyRef.current);
+    if (!restored) return;
+    setText(restored.text);
+    setCaret(restored.caret);
+    if (view === 'live') liveRef.current?.reveal(restored.caret, restored.caret, true);
+    else pendingSelection.current = [restored.caret, restored.caret];
+  };
+  /** A find/replace edit made without the source textarea (the live view). */
+  const applyDocEdit = (edit: Edit) => {
+    const current = textRef.current;
+    editText(current.slice(0, edit.from) + edit.insert + current.slice(edit.to), 'other');
+    liveRef.current?.reveal(edit.selStart, edit.selEnd, false);
+  };
+  /** Shows a find match in the live view: its block opens as source with the match selected. */
+  const revealInLive = (from: number, to: number) => { liveRef.current?.reveal(from, to, false); setCaret(from); };
+
+  // Applies the selection undo/redo asked for once the source textarea shows the restored text.
+  useLayoutEffect(() => {
+    const selection = pendingSelection.current;
+    const area = editorRef.current;
+    if (!selection || !area) return;
+    pendingSelection.current = null;
+    if (area.hidden) return;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(selection[0], selection[1]);
+    revealOffset(area, selection[0], selection[1] - selection[0]);
+  });
 
   const ask = (spec: PromptSpec) => new Promise<Answer>((resolve) => {
     promptOpen.current = true;
@@ -181,6 +235,7 @@ function App() {
     autosavePaused.current = false;
     setDoc(next);
     setText(content);
+    historyRef.current = createHistory(content);
     touch(next.path);
     setNotice(next.eol === 'mixed' ? { tone: 'warn', text: MIXED_EOL_WARNING } : null);
   };
@@ -280,7 +335,8 @@ function App() {
     });
     if (answer.choice === 'save') return save();
     if (answer.choice === 'discard') {
-      setText(current.savedText);
+      // Recorded as an undo step so "不保存" in a still-open document can be undone.
+      editText(current.savedText, 'other');
       await discardDraft(current.path);
       return true;
     }
@@ -493,9 +549,21 @@ function App() {
     setView((current) => (current === 'preview' ? 'split' : current));
     setFind((previous) => ({ replace: replace || (previous?.replace ?? false), token: (previous?.token ?? 0) + 1 }));
   };
-  const closeFind = () => { setFind(null); editorRef.current?.focus(); };
+  const closeFind = () => {
+    setFind(null);
+    if (view === 'live') liveRef.current?.reveal(caret, caret, true);
+    else editorRef.current?.focus();
+  };
 
   const jumpTo = (item: OutlineItem, index: number) => {
+    if (view === 'live') {
+      // Scroll to the rendered heading without opening it for editing.
+      setCaret(item.offset);
+      const blocks = Array.from(previewRef.current?.querySelectorAll<HTMLElement>('[data-from]') ?? []);
+      const target = blocks.filter((block) => Number(block.dataset.from) <= item.offset).pop();
+      target?.scrollIntoView({ block: 'start' });
+      return;
+    }
     const area = editorRef.current;
     if (area && view !== 'preview') revealOffset(area, item.offset);
     setCaret(item.offset);
@@ -571,7 +639,7 @@ function App() {
         event.preventDefault();
         setOutlineOpen((open) => !open);
       } else if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === '/') {
-        // Ctrl/Cmd+/ cycles 编辑 → 分栏 → 预览, like Typora's source-mode toggle.
+        // Ctrl/Cmd+/ cycles 即时 → 编辑 → 分栏 → 预览, like Typora's source-mode toggle.
         event.preventDefault();
         setView(nextView);
       }
@@ -793,10 +861,10 @@ function App() {
           </div>
           <div className="toolbar">
             <div className="view-switch" role="group" aria-label="视图模式">
-              {VIEW_MODES.map(([mode, label]) => (
+              {VIEW_MODES.map(([mode, label, hint]) => (
                 <button
                   key={mode} type="button" aria-pressed={view === mode} className={view === mode ? 'active' : undefined}
-                  disabled={!doc} title={`${label}（Ctrl/Cmd+/ 切换）`} onClick={() => setView(mode)}
+                  disabled={!doc} title={`${hint}（Ctrl/Cmd+/ 切换）`} onClick={() => setView(mode)}
                 >
                   {label}
                 </button>
@@ -805,8 +873,8 @@ function App() {
             <div className="tool-group" role="group" aria-label="写作工具">
               <button type="button" aria-pressed={outlineOpen} disabled={!doc} title="大纲（Ctrl/Cmd+Shift+O）" onClick={() => setOutlineOpen((open) => !open)}>大纲</button>
               <button type="button" aria-pressed={find !== null} disabled={!doc} title="查找替换（Ctrl/Cmd+F）" onClick={() => (find ? closeFind() : openFind(false))}>查找</button>
-              <button type="button" disabled={!doc || view === 'preview'} title="撤销（Ctrl/Cmd+Z）" aria-label="撤销" onMouseDown={(event) => event.preventDefault()} onClick={() => runHistory(editorRef.current, 'undo')}>↶</button>
-              <button type="button" disabled={!doc || view === 'preview'} title="重做（Ctrl+Y / Cmd+Shift+Z）" aria-label="重做" onMouseDown={(event) => event.preventDefault()} onClick={() => runHistory(editorRef.current, 'redo')}>↷</button>
+              <button type="button" disabled={!doc || view === 'preview'} title="撤销（Ctrl/Cmd+Z）" aria-label="撤销" onMouseDown={(event) => event.preventDefault()} onClick={() => runHistory('undo')}>↶</button>
+              <button type="button" disabled={!doc || view === 'preview'} title="重做（Ctrl+Y / Cmd+Shift+Z）" aria-label="重做" onMouseDown={(event) => event.preventDefault()} onClick={() => runHistory('redo')}>↷</button>
             </div>
             <select className="theme-select" aria-label="主题" value={theme} onChange={(event) => void updateSettings({ theme: event.target.value as Theme })}>
               {THEME_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -829,24 +897,43 @@ function App() {
             key={doc.path} areaRef={editorRef} text={text} replace={find.replace} focusToken={find.token}
             onToggleReplace={(replace) => setFind((previous) => (previous ? { ...previous, replace } : previous))}
             onClose={closeFind}
+            onReveal={view === 'live' ? revealInLive : undefined}
+            onApply={view === 'live' ? applyDocEdit : undefined}
           />
         )}
         <main className={`writing-area view-${view}`} aria-label="编辑区">
           {doc ? (
             <>
               {outlineOpen && <OutlinePanel items={outline} caret={caret} onJump={jumpTo} />}
-              {/* Kept mounted (only hidden) in preview mode so caret and undo history survive view switches;
-                  keyed by path so one file's undo history never applies to another. */}
+              {/* Kept mounted (only hidden) in the live and preview views so the caret survives view switches.
+                  Undo/redo is the document history above, shared by every view and reset per file. */}
               <textarea
-                key={doc.path} ref={editorRef} className="editor" aria-label="Markdown 编辑器" spellCheck={false}
-                hidden={view === 'preview'} value={text}
-                onChange={(event) => { setText(event.target.value); setCaret(event.target.selectionStart); }}
+                key={`source:${doc.path}`} ref={editorRef} className="editor" aria-label="Markdown 编辑器" spellCheck={false}
+                hidden={view === 'preview' || view === 'live'} value={text}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  editText(next, classify(textRef.current, next, (event.nativeEvent as InputEvent).isComposing === true));
+                  setCaret(event.target.selectionStart);
+                }}
+                onCompositionStart={() => interrupt(historyRef.current)}
                 onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-                onKeyDown={(event) => { handleFormatKey(event); }}
+                onKeyDown={(event) => {
+                  const command = historyKey(event);
+                  if (command) { event.preventDefault(); runHistory(command); return; }
+                  handleFormatKey(event);
+                }}
               />
-              {view !== 'edit' && (
+              {view === 'live' && (
+                <LiveEditor
+                  key={`live:${doc.path}`} ref={liveRef} paneRef={previewRef} text={text}
+                  onEdit={(next, composing) => editText(next, classify(textRef.current, next, composing))}
+                  onCaret={setCaret} onCompositionStart={() => interrupt(historyRef.current)} onHistory={runHistory}
+                  onLink={followLink} documentPath={doc.path} readImage={readLocalImage}
+                />
+              )}
+              {(view === 'split' || view === 'preview') && (
                 <div className="preview-pane" ref={previewRef}>
-                  <MarkdownPreview source={previewText} onLink={followLink} />
+                  <MarkdownPreview source={previewText} onLink={followLink} documentPath={doc.path} readImage={readLocalImage} />
                 </div>
               )}
             </>

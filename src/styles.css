@@ -90,6 +90,17 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .preview-pane { flex: 1; min-width: 0; overflow: auto; }
 .view-split .editor, .view-split .preview-pane { flex-basis: 50%; }
 
+/* Live (Typora-style) view: one column of rendered blocks; the block being edited shows its source. */
+.live-pane { flex: 1; min-width: 0; overflow: auto; cursor: text; }
+.live-doc { max-width: 860px; min-height: 100%; margin: 0 auto; padding: 40px 48px 120px; box-sizing: border-box; }
+.live-block { border-radius: 4px; }
+.live-block:hover { background: rgba(80, 110, 90, 0.045); }
+.markdown-body.live-rendered { max-width: none; margin: 0; padding: 0; }
+.markdown-body.live-rendered > :first-child { margin-top: 0; }
+.markdown-body.live-rendered > :last-child { margin-bottom: 0; }
+.live-block + .live-block, .live-block + .live-source, .live-source + .live-block { margin-top: 1em; }
+.live-source { display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 6px 10px; border: 0; border-left: 3px solid #9bb8a2; border-radius: 4px; resize: none; overflow: hidden; outline: none; background: #f5f7f3; color: #2f3a32; font-family: "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace; font-size: 14px; line-height: 1.8; tab-size: 4; }
+
 /* Preview typography */
 .markdown-body { max-width: 860px; margin: 0 auto; padding: 40px 48px 80px; font-size: 15px; line-height: 1.8; color: #2f3a32; word-wrap: break-word; }
 .markdown-body > :first-child { margin-top: 0; }
@@ -148,6 +159,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   .sidebar { width: 224px; padding-inline: 14px; }
   .editor { padding: 30px 28px; }
   .markdown-body { padding: 30px 28px 60px; }
+  .live-doc { padding: 30px 28px 80px; }
 }
 
 /* Writing tools */
@@ -244,3 +256,10 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 [data-theme="dark"] .modal p { color: #aab4ac; }
 [data-theme="dark"] .modal-actions button { background: #2f3631; border-color: #414b44; }
 [data-theme="dark"] .modal-actions .danger { background: #45261f; border-color: #6a3a30; color: #f0b3a6; }
+
+/* Local images in the preview */
+.markdown-body .local-image { max-width: 100%; height: auto; border-radius: 4px; vertical-align: middle; }
+.markdown-body .image-placeholder.loading { border-style: dotted; color: #98a196; }
+
+[data-theme="dark"] .live-block:hover { background: rgba(200, 220, 205, 0.05); }
+[data-theme="dark"] .live-source { background: #232925; color: #d5dbd6; border-left-color: #5d7a66; caret-color: #a9c7b0; }

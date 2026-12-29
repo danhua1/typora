@@ -80,7 +80,7 @@ test('真实窗口：中文布局、固定运行时与最小 bridge', async () =
   expect(bridge.node).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
   // Exactly the typed contract, in declaration order: no generic invoke or raw IPC.
   expect(bridge.methods).toEqual([
-    'getAppInfo', 'openWorkspace', 'openMarkdownFile', 'readTree', 'readFile', 'statFile', 'saveFile', 'createFile',
+    'getAppInfo', 'openWorkspace', 'openMarkdownFile', 'readTree', 'readFile', 'statFile', 'readImage', 'saveFile', 'createFile',
     'createDirectory', 'renameEntry', 'trashEntry', 'saveDraft', 'readDraft', 'discardDraft',
     'listDrafts', 'getRecentFiles', 'setRecentFiles', 'getSettings', 'setSettings', 'setDirty', 'confirmClose', 'onCloseRequest',
   ]);

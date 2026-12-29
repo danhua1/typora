@@ -55,10 +55,21 @@ const dialog = (id: string) => page.getByTestId(id);
 const disk = (rel: string) => readFile(path.join(docs, rel), 'utf8');
 const listing = async () => (await readdir(docs, { recursive: true })).map(String).sort();
 
-async function openAndWait(rel: string): Promise<void> {
+type ViewLabel = '即时' | '编辑' | '分栏' | '预览';
+
+/** Switches the writing area to a view; the app opens in the live (即时) view. */
+async function useView(label: ViewLabel): Promise<void> {
+  const button = page.getByRole('button', { name: label, exact: true });
+  if (await button.getAttribute('aria-pressed') !== 'true') await button.click();
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+}
+
+/** Opens a document and, unless `view` is null, shows it in that view (the plain source editor by default). */
+async function openAndWait(rel: string, view: ViewLabel | null = '编辑'): Promise<void> {
   await node(rel).click();
   await expect(page.getByTestId('document-path')).toHaveText(rel);
   await expect(page.getByTestId('save-state')).toContainText('已保存');
+  if (view) await useView(view);
 }
 
 test.beforeEach(async ({}, testInfo: TestInfo) => {
@@ -167,6 +178,8 @@ test('真实打开文件：选中单个 md 文件即打开，所在文件夹成�
   await openFileButton.click();
   await expect(page.getByTestId('root-name')).toHaveText('notes');
   await expect(page.getByTestId('document-path')).toHaveText('读书笔记.md');
+  await expect(page.getByRole('button', { name: '即时', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await useView('编辑');
   await expect(editor()).toHaveValue('读书\n');
   await expect(page.getByTestId('save-state')).toContainText('已保存');
 
@@ -359,6 +372,7 @@ test('真实恢复：进程意外退出后从私有目录恢复草稿，草稿�
   await expect(page.getByTestId('document-path')).toHaveText('未打开文档');
   await node('a.md').click();
   await dialog('draft-dialog').getByRole('button', { name: '恢复草稿' }).click();
+  await useView('编辑');
   await expect(editor()).toHaveValue('# 甲\n崩溃前未保存的内容\n');
   await expect(page.getByTestId('save-state')).toContainText('未保存');
   await editor().press('Control+s');
@@ -395,13 +409,12 @@ test('真实预览：分栏即时渲染、切换视图、恶意 HTML 与危险�
   ].join('\n');
   await writeFile(path.join(docs, 'preview.md'), hostile);
   await openDocs();
-  await openAndWait('preview.md');
+  await openAndWait('preview.md', '分栏');
 
-  // Split view by default: source and preview side by side.
+  // Split view: source and preview side by side.
   const preview = page.getByTestId('preview');
   await expect(editor()).toBeVisible();
   await expect(preview).toBeVisible();
-  await expect(page.getByRole('button', { name: '分栏' })).toHaveAttribute('aria-pressed', 'true');
   await expect(preview.locator('h1')).toHaveText('标题一');
   await expect(preview.locator('h2')).toHaveText('第二节');
   await expect(preview.locator('strong')).toHaveText('粗体');
@@ -451,8 +464,8 @@ test('真实预览：分栏即时渲染、切换视图、恶意 HTML 与危险�
   await editor().press('Control+s');
   await expect(page.getByTestId('save-state')).toContainText('已保存');
   expect(await disk('preview.md')).toBe(`${hostile}\n### 新增小节\n`);
-  await openAndWait('a.md');
-  await openAndWait('preview.md');
+  await openAndWait('a.md', null);
+  await openAndWait('preview.md', null);
   await expect(editor()).toHaveValue(`${hostile}\n### 新增小节\n`);
   await expect(preview.locator('h3')).toHaveText('新增小节');
 });
@@ -571,4 +584,159 @@ test('写作工具：格式快捷键、撤销重做、查找替换、大纲跳�
   await launch();
   await expect(page.getByLabel('主题')).toHaveValue('dark');
   expect(await theme()).toBe('dark');
+});
+
+test('本地图片：授权目录内的图片显示，越界、符号链接、伪装文件与远程图片不加载', async () => {
+  // A real 1×1 PNG, so the <img> has to decode for naturalWidth to be non-zero.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/1j7PZwAAAABJRU5ErkJggg==', 'base64');
+  const outside = path.join(path.dirname(docs), 'outside');
+  await mkdir(outside, { recursive: true });
+  await writeFile(path.join(outside, 'secret.png'), png);
+  await mkdir(path.join(docs, 'notes', 'img'), { recursive: true });
+  await writeFile(path.join(docs, 'notes', 'img', '图 1.png'), png);
+  await writeFile(path.join(docs, 'pic.png'), png);
+  await writeFile(path.join(docs, 'fake.png'), '<svg onload="window.__pwned=1"></svg>');
+  await symlink(path.join(outside, 'secret.png'), path.join(docs, 'notes', 'link.png'));
+  await writeFile(path.join(docs, 'notes', 'pics.md'), [
+    '![相对](img/%E5%9B%BE%201.png)',
+    '![上级](../pic.png)',
+    '![越界](../../outside/secret.png)',
+    '![链接](link.png)',
+    '![伪装](../fake.png)',
+    '![远程](https://tracker.example/p.gif)',
+    '',
+  ].join('\n'));
+  await openDocs();
+  await openAndWait('notes/pics.md', '分栏');
+
+  const preview = page.getByTestId('preview');
+  const shown = preview.locator('img.local-image');
+  await expect(shown).toHaveCount(2);
+  await expect(shown.nth(0)).toHaveAttribute('data-path', 'notes/img/图 1.png');
+  await expect(shown.nth(1)).toHaveAttribute('data-path', 'pic.png');
+  for (const index of [0, 1]) {
+    await expect.poll(() => shown.nth(index).evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1);
+    expect(await shown.nth(index).getAttribute('src')).toMatch(/^blob:moye:\/\//u);
+  }
+  const placeholders = preview.locator('.image-placeholder');
+  await expect(placeholders).toHaveCount(4);
+  await expect(placeholders.nth(0)).toContainText('越界');
+  await expect(placeholders.nth(1)).toContainText('链接');
+  await expect(placeholders.nth(2)).toContainText('伪装');
+  await expect(placeholders.nth(3)).toContainText('远程');
+
+  // The bridge itself refuses everything outside the folder, whatever the renderer asks for.
+  const codes = await page.evaluate(async () => {
+    const out: Record<string, string> = {};
+    for (const [label, rel] of [['parent', '../outside/secret.png'], ['absolute', '/etc/x.png'], ['link', 'notes/link.png'],
+      ['fake', 'fake.png'], ['markdown', 'notes/pics.md'], ['ok', 'pic.png']] as const) {
+      const result = await window.desktop.readImage(rel);
+      out[label] = result.ok ? 'ok' : result.code;
+    }
+    return out;
+  });
+  expect(codes).toEqual({ parent: 'invalid-path', absolute: 'invalid-path', link: 'symlink', fake: 'not-image', markdown: 'not-image', ok: 'ok' });
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
+  expect(await disk('notes/pics.md')).toContain('![相对](img/%E5%9B%BE%201.png)');
+});
+
+test('即时排版：默认单栏渲染，光标所在块显示源码，输入法/撤销/方向键/切换源码，保存原文不变', async () => {
+  const original = [
+    '# 标题',
+    '',
+    '第一段 **粗体** 文字',
+    '',
+    '- [ ] 任务',
+    '- 项目',
+    '',
+    '> 引用',
+    '',
+    '```js',
+    'const a = 1;',
+    '',
+    'const b = 2;',
+    '```',
+    '',
+    '| 甲 | 乙 |',
+    '| - | - |',
+    '| 1 | 2 |',
+    '',
+    '[链接](#标题) ![图](pic.png)',
+    '',
+  ].join('\n');
+  await writeFile(path.join(docs, 'live.md'), original);
+  await writeFile(path.join(docs, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
+  await openDocs();
+  await openAndWait('live.md', null);
+
+  // The live view is the default: everything rendered, no source shown, the plain editor hidden.
+  await expect(page.getByRole('button', { name: '即时', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const live = page.getByTestId('live-view');
+  const source = page.getByLabel('当前段落源码');
+  await expect(editor()).toBeHidden();
+  await expect(source).toHaveCount(0);
+  await expect(live.locator('h1')).toHaveText('标题');
+  await expect(live.locator('strong')).toHaveText('粗体');
+  await expect(live.locator('input[type="checkbox"]')).toHaveCount(1);
+  await expect(live.locator('blockquote')).toHaveText('引用');
+  await expect(live.locator('pre code')).toHaveText('const a = 1;\n\nconst b = 2;'); // One block despite the blank line.
+  await expect(live.locator('th')).toHaveText(['甲', '乙']);
+  await expect(live.locator('a.md-link')).toHaveText('链接');
+  await expect(live.locator('img.local-image')).toHaveAttribute('data-path', 'pic.png');
+
+  // Clicking rendered text opens just that block as source; the others stay rendered.
+  await live.locator('strong').click();
+  await expect(source).toHaveValue('第一段 **粗体** 文字');
+  await expect(live.locator('strong')).toHaveCount(0);
+  await expect(live.locator('h1')).toHaveText('标题');
+  await page.keyboard.press('End');
+  await page.keyboard.insertText('，继续');
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续');
+  await expect(page.getByTestId('save-state')).toContainText('未保存');
+
+  // A real IME composition (pinyin, then commit) lands as typed and is its own undo step.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续zhong');
+  await cdp.send('Input.insertText', { text: '中' });
+  await cdp.detach();
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续中');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续中');
+
+  // Leaving the block renders it again.
+  await page.keyboard.press('Escape');
+  await expect(source).toHaveCount(0);
+  await expect(live.locator('strong')).toHaveText('粗体');
+  await expect(live).toContainText('文字，继续中');
+
+  // Arrow keys move between blocks at their first/last line.
+  await live.locator('h1').click();
+  await expect(source).toHaveValue('# 标题');
+  await page.keyboard.press('ArrowDown');
+  await expect(source).toHaveValue('第一段 **粗体** 文字，继续中');
+  await page.keyboard.press('ArrowUp');
+  await expect(source).toHaveValue('# 标题');
+  await expect(live.locator('strong')).toHaveText('粗体');
+
+  // The fenced block opens whole, blank line included.
+  await live.locator('pre code').click();
+  await expect(source).toHaveValue('```js\nconst a = 1;\n\nconst b = 2;\n```');
+  await page.keyboard.press('Escape');
+
+  // Ctrl/Cmd+/ switches to the source view: exactly the original text plus what was typed.
+  const expected = original.replace('第一段 **粗体** 文字', '第一段 **粗体** 文字，继续中');
+  await page.keyboard.press('ControlOrMeta+/');
+  await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(editor()).toBeVisible();
+  await expect(editor()).toHaveValue(expected);
+  await useView('即时');
+  await expect(live.locator('h1')).toHaveText('标题');
+
+  // Saving writes the source byte for byte; rendering never rewrites it.
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByTestId('save-state')).toContainText('已保存');
+  expect(await disk('live.md')).toBe(expected);
 });

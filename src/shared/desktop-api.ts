@@ -8,7 +8,7 @@ export interface AppInfo {
 export type FileErrorCode =
   | 'no-root' | 'invalid-name' | 'invalid-path' | 'outside-root' | 'symlink' | 'not-found'
   | 'exists' | 'not-markdown' | 'too-large' | 'unsupported-encoding' | 'conflict'
-  | 'has-draft' | 'limit' | 'io';
+  | 'has-draft' | 'limit' | 'not-image' | 'io';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: FileErrorCode; message: string };
 
@@ -41,6 +41,12 @@ export interface SaveRequest {
   bom: boolean;
   /** Only after an explicit user choice in the conflict UI. */
   overwrite: boolean;
+}
+
+/** A local image inside the authorized folder, as raw bytes for a renderer-side blob: URL. */
+export interface LocalImage {
+  mime: string;
+  data: Uint8Array;
 }
 
 export interface TreeNode {
@@ -89,6 +95,8 @@ export interface DesktopAPI {
   readTree: () => Promise<Result<WorkspaceTree>>;
   readFile: (path: RelativePath) => Promise<Result<OpenedDocument>>;
   statFile: (path: RelativePath) => Promise<Result<DocumentVersion | null>>;
+  /** Reads a png/jpeg/gif/webp image inside the authorized folder (no symlinks, size-capped). */
+  readImage: (path: RelativePath) => Promise<Result<LocalImage>>;
   saveFile: (request: SaveRequest) => Promise<Result<DocumentVersion>>;
   createFile: (parent: RelativePath, name: string) => Promise<Result<RelativePath>>;
   createDirectory: (parent: RelativePath, name: string) => Promise<Result<RelativePath>>;
@@ -110,7 +118,7 @@ export interface DesktopAPI {
 }
 
 export const DESKTOP_METHODS = [
-  'getAppInfo', 'openWorkspace', 'openMarkdownFile', 'readTree', 'readFile', 'statFile', 'saveFile', 'createFile',
+  'getAppInfo', 'openWorkspace', 'openMarkdownFile', 'readTree', 'readFile', 'statFile', 'readImage', 'saveFile', 'createFile',
   'createDirectory', 'renameEntry', 'trashEntry', 'saveDraft', 'readDraft', 'discardDraft',
   'listDrafts', 'getRecentFiles', 'setRecentFiles', 'getSettings', 'setSettings', 'setDirty', 'confirmClose', 'onCloseRequest',
 ] as const satisfies readonly (keyof DesktopAPI)[];
